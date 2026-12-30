@@ -10,7 +10,7 @@ import html
 # PIP installed modules
 import charset_normalizer
 from bs4 import BeautifulSoup as bs
-from bs4 import ResultSet
+from bs4 import ResultSet, Tag
 
 # Custom modules
 if __package__:
@@ -203,6 +203,31 @@ class smi2ass(AssStyle):
         seconds, centiseconds = divmod(centiseconds, 100)
         return "%01d:%02d:%02d.%02d" % (hours, minutes, seconds, centiseconds)
 
+    def __language_blocks(self, sync: Tag) -> dict[str, Tag]:
+        """Keep each language's paragraphs together when a SYNC shares its start time."""
+        paragraphs = sync.find_all("p")
+        groups = defaultdict(list)
+        for paragraph in paragraphs or [None]:
+            classes = paragraph.get("class") if paragraph is not None else None
+            if not classes:
+                classes = ["UNKNOWNCC"]
+                self.log(f"Failed to extract language class: {sync}")
+                self.log('Language has been set to "UNKNOWNCC"')
+            groups[self.get_lang_code(classes[0])].append(paragraph)
+
+        if len(groups) == 1:
+            return {next(iter(groups)): sync}
+
+        # html.parser nests paragraphs when SAMI omits </P>. Detach inner ones first.
+        for paragraph in reversed(paragraphs):
+            paragraph.extract()
+        blocks = {}
+        for language, group in groups.items():
+            block = Tag(name="sync", attrs=sync.attrs)
+            block.extend(group)
+            blocks[language] = block
+        return blocks
+
     def __time_lan(self) -> None:
         """Group valid cues by normalized language and apply timing offsets.
 
@@ -215,16 +240,6 @@ class smi2ass(AssStyle):
 
         # Set for timecode and separate out each language
         for lines in self.smi_sgml_bs:
-
-            # Language separation is depends on p class tag (<P Class= >)
-            # Get language name from <P Class= > tag
-            try:
-                lang_tag: list[str] = lines.find("p")["class"]
-            except:  # Bad case: <SYNC Start=7630><P>
-                # If no p class, it will set to unknown language
-                lang_tag = ["UNKNOWNCC"]
-                self.log(f"Failed to extract language class: {lines}")
-                self.log('Language has been set to "UNKNOWNCC"')
 
             # -1 marks malformed/negative starts and must remain invalid after an offset.
             try:
@@ -241,14 +256,10 @@ class smi2ass(AssStyle):
             if self.flag_time_offset and time_code >= 0:
                 time_code += self.time_offset
 
-            # The key of the dictionary is language code in ass.
-            # temporarily hols smi line data in to tmp_lines, and data
-            # structure is [smi lines, ass time code, time in ms]
             if time_code >= 0:
-                ass_lang_code: str = self.get_lang_code(lang_tag[0].upper())
-                tmp_lines[ass_lang_code].append(
-                    [lines, self.__ms2timestamp(time_code), time_code]
-                )
+                timestamp = self.__ms2timestamp(time_code)
+                for language, block in self.__language_blocks(lines).items():
+                    tmp_lines[language].append([block, timestamp, time_code])
 
         # Ascending cue counts put the shortest track first (also determines output order).
         tmp_lines = dict(

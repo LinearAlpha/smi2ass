@@ -52,6 +52,30 @@ class LanguageMappingTest(unittest.TestCase):
                 with self.subTest(alias=alias):
                     self.assertEqual(language, style.get_lang_code(alias.lower()))
 
+    def test_shared_sync_keeps_languages_and_cue_boundaries_separate(self):
+        """SAMI can omit closing P tags between languages under a single SYNC."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "shared.smi"
+            path.write_text(
+                "<SAMI><BODY>"
+                "<SYNC Start=1000><P Class=ENCC>Wait<P Class=frfrcc>Attends"
+                "<SYNC Start=2400><P Class=ENCC>&nbsp;<P Class=FRCC>&nbsp;"
+                "</BODY></SAMI>",
+                encoding="utf-8-sig",
+            )
+            smi2ass(str(path), verbose=False).to_ass().save(root / "cli")
+            source = inspect_source(path)
+            self.assertEqual({"eng", "fre"}, set(source.languages))
+            gui = prepare_source(source, default_settings())
+            for name, text in (("shared-ENG.ass", "Wait"), ("shared-FRE.ass", "Attends")):
+                output = (root / "cli" / name).read_text(encoding="utf-8")
+                self.assertEqual(output, gui.outputs[name])
+                rows = [line.split(",", 9) for line in output.splitlines() if line.startswith("Dialogue:")]
+                self.assertEqual(1, len(rows))
+                self.assertEqual(["0:00:01.00", "0:00:02.40"], rows[0][1:3])
+                self.assertEqual(text, rows[0][-1])
+
     def test_new_languages_produce_distinct_cli_and_gui_outputs(self):
         """Verify multilingual CLI and GUI conversion agree on filenames and text."""
         captions = {
